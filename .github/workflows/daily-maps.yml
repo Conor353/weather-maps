@@ -1,10 +1,14 @@
 # Makes the day's comfort maps and publishes them to GitHub Pages.
 #
-# Runs twice a day (GitHub's cron is in UTC and can start up to ~30 min late):
-#   18:45 UTC = 4:45 am AEST  first maps of the day, from the ECMWF 12 UTC run
-#                             (Open-Meteo has each run about 6 hours after it starts)
-#   00:30 UTC = 10:30 am AEST refresh with the newer 18 UTC run
-# Can also be started by hand: Actions tab > Daily maps > Run workflow.
+# GitHub's scheduler is unreliable: scheduled runs can start late or be dropped
+# entirely. So there are several start times, and each scheduled run first checks
+# whether the live site already shows today's maps from Open-Meteo's newest ECMWF
+# run; if so it stops after a few seconds. Open-Meteo has each run ~6 h after it starts.
+#   4:47 am AEST  (18:47 UTC)  maps from the overnight 12 UTC run
+#   5:53, 7:17 am              backups, in case the first attempt was dropped
+#   10:37 am      (00:37 UTC)  refresh with the 18 UTC run
+#   11:43 am                   backup
+# Started by hand (Actions tab > Daily maps > Run workflow) it always runs.
 #
 # The site lives on the gh-pages branch, rewritten as a single commit each run
 # so the repository doesn't grow; the last 7 days are kept as an archive.
@@ -13,8 +17,11 @@ name: Daily maps
 
 on:
   schedule:
-    - cron: "45 18 * * *"
-    - cron: "30 0 * * *"
+    - cron: "47 18 * * *"
+    - cron: "53 19 * * *"
+    - cron: "17 21 * * *"
+    - cron: "37 0 * * *"
+    - cron: "43 1 * * *"
   workflow_dispatch:
 
 permissions:
@@ -25,7 +32,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.check.outputs.needed }}
+    steps:
+      - name: Is the live site already up to date?
+        id: check
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "Started by hand: always run."; echo "needed=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          latest=$(curl -sf https://api.open-meteo.com/data/ecmwf_ifs/static/meta.json \
+                   | jq -r .last_run_initialisation_time) || latest=""
+          today=$(TZ=Australia/Brisbane date "+%A %-d %B %Y")
+          owner=$(echo "${{ github.repository_owner }}" | tr 'A-Z' 'a-z')
+          site=$(curl -sf "https://${owner}.github.io/${{ github.event.repository.name }}/") || site=""
+          if [ -n "$latest" ]; then run=$(date -u -d "@$latest" "+%H UTC %d %b"); else run="?"; fi
+          echo "Today: $today   newest ECMWF run on Open-Meteo: $run"
+          if grep -q "Forecast maps for <b>$today</b>" <<<"$site" \
+             && grep -q "ECMWF forecast run $run" <<<"$site"; then
+            echo "Site already shows today's maps from that run: nothing to do."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Site needs updating."; echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+
   maps:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

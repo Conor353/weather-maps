@@ -9,7 +9,8 @@ Queensland, from 11 am to 8 pm:
   in the sun, using the official UTCI heat stress categories.
 
 **Website:** https://conor353.github.io/weather-maps/ (updated automatically
-around 5 am and 10:30 am AEST).
+around 5 am and 10:30 am AEST, with later backup attempts in case GitHub skips
+a scheduled run).
 
 These are automatically generated computer forecasts, not official forecasts
 or warnings. For those, see the [Bureau of Meteorology](https://www.bom.gov.au/qld/).
