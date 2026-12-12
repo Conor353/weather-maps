@@ -218,15 +218,26 @@ def fetch_points(lats, lons, date: str, model: str) -> list[dict]:
             "end_date": date,
         }
         for attempt in range(10):
-            r = requests.get(API, params=params, timeout=60)
-            if r.status_code == 429:  # rate limit: back off and retry
+            try:
+                r = requests.get(API, params=params, timeout=90)
+            except (requests.Timeout, requests.ConnectionError) as e:
+                wait = min(15 * 2**attempt, 300)  # network hiccup: back off and retry
+                print(f"  {type(e).__name__}; retrying in {wait} s", flush=True)
+                time.sleep(wait)
+                continue
+            if r.status_code == 429:  # rate limit: wait for the minute to roll over
                 print(f"  rate-limited ({r.json().get('reason', '')}); waiting 60 s", flush=True)
                 time.sleep(60)
+                continue
+            if r.status_code >= 500:  # server trouble: back off and retry
+                wait = min(15 * 2**attempt, 300)
+                print(f"  server error {r.status_code}; retrying in {wait} s", flush=True)
+                time.sleep(wait)
                 continue
             r.raise_for_status()
             break
         else:
-            raise RuntimeError("Open-Meteo kept rate-limiting; try again later")
+            raise RuntimeError("Open-Meteo kept failing after 10 attempts; try again later")
         data = r.json()
         for d in data if isinstance(data, list) else [data]:
             h = d["hourly"]
