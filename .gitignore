@@ -1,0 +1,14 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Generated maps (PNG/PDF) and cached Open-Meteo forecast data.
+# Forecasts change every run, so these are regenerated rather than versioned.
+output/
+
+# Editor / OS clutter
+.vscode/
+.idea/
+.DS_Store
+*.swp

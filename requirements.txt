@@ -1,0 +1,6 @@
+cartopy
+matplotlib
+numpy
+scipy
+requests
+shapely
