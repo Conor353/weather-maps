@@ -1,0 +1,76 @@
+# Makes the day's comfort maps and publishes them to GitHub Pages.
+#
+# Runs twice a day (GitHub's cron is in UTC and can start up to ~30 min late):
+#   18:45 UTC = 4:45 am AEST  first maps of the day, from the ECMWF 12 UTC run
+#                             (Open-Meteo has each run about 6 hours after it starts)
+#   00:30 UTC = 10:30 am AEST refresh with the newer 18 UTC run
+# Can also be started by hand: Actions tab > Daily maps > Run workflow.
+#
+# The site lives on the gh-pages branch, rewritten as a single commit each run
+# so the repository doesn't grow; the last 7 days are kept as an archive.
+
+name: Daily maps
+
+on:
+  schedule:
+    - cron: "45 18 * * *"
+    - cron: "30 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-maps
+  cancel-in-progress: false
+
+jobs:
+  maps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # Coastline, rivers, dams and roads: downloaded and built once, then reused.
+      - name: Restore base-map cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache
+            ~/.local/share/cartopy
+          key: basemap-${{ hashFiles('basemap.py') }}
+          restore-keys: basemap-
+
+      - name: Fetch the current site (for the archive)
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: site
+        continue-on-error: true  # the branch doesn't exist before the first run
+
+      - name: Make maps
+        run: |
+          rm -rf site/.git
+          python comfort_map.py --metric dewpoint --hours 11-20 --png --dpi 150
+          python comfort_map.py --metric utci --hours 11-20 --png --dpi 150
+
+      - name: Build site
+        run: python make_site.py --site site --keep 7
+
+      - name: Publish to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: site
+          force_orphan: true
+          user_name: github-actions[bot]
+          user_email: 41898282+github-actions[bot]@users.noreply.github.com
+          commit_message: Update maps
