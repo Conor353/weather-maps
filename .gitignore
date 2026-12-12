@@ -7,8 +7,17 @@ __pycache__/
 # Forecasts change every run, so these are regenerated rather than versioned.
 output/
 
+# Downloaded base-map data (OpenStreetMap extracts, built coastline), rebuilt on demand
+.cache/
+
 # Editor / OS clutter
 .vscode/
 .idea/
 .DS_Store
 *.swp
+
+# Local website builds (published by GitHub Actions, never committed)
+site/
+
+# Reference material kept on this machine only
+comfort_scales/
