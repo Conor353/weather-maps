@@ -27,7 +27,7 @@ concurrency:
 jobs:
   maps:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
@@ -38,16 +38,6 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r requirements.txt
-
-      # Coastline, rivers, dams and roads: downloaded and built once, then reused.
-      - name: Restore base-map cache
-        uses: actions/cache@v6
-        with:
-          path: |
-            .cache
-            ~/.local/share/cartopy
-          key: basemap-${{ hashFiles('basemap.py') }}
-          restore-keys: basemap-
 
       - name: Fetch the current site (for the archive)
         uses: actions/checkout@v7

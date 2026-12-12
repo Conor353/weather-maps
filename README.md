@@ -26,14 +26,16 @@ python3 -m venv .venv
 .venv/bin/python make_site.py                           # build the website in site/
 ```
 
-Maps go to `output/`. The first run downloads the coastline, rivers, dams and
-roads (about 150 MB, cached in `.cache/`).
+Maps go to `output/`. The coastline, rivers, dams and roads come from
+`data/basemap_seq.geojson.gz`, so nothing but the forecast is downloaded
+(`python basemap.py --rebuild` refreshes that file).
 
 | File | What it does |
 |---|---|
 | `comfort_map.py` | Fetches the forecast and draws the maps |
 | `thermal.py` | Mean radiant temperature and UTCI calculations |
 | `basemap.py` | Coastline, rivers, dams, roads and state border |
+| `data/` | The built base map (OpenStreetMap-derived, ODbL) |
 | `make_site.py` | Builds the static website from the day's maps |
 | `.github/workflows/daily-maps.yml` | Makes and publishes the maps every morning |
 

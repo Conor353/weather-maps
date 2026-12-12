@@ -41,7 +41,6 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 import cartopy.crs as ccrs
-import cartopy.io.shapereader as shpreader
 import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 import numpy as np
@@ -50,7 +49,6 @@ from matplotlib.backends.backend_pdf import PdfPages
 from scipy import ndimage
 from scipy.interpolate import RegularGridInterpolator
 from shapely.geometry import Point
-from shapely.ops import unary_union
 from shapely.prepared import prep
 
 import basemap
@@ -219,7 +217,7 @@ def fetch_points(lats, lons, date: str, model: str) -> list[dict]:
         }
         for attempt in range(10):
             try:
-                r = requests.get(API, params=params, timeout=90)
+                r = requests.get(API, params=params, timeout=30)
             except (requests.Timeout, requests.ConnectionError) as e:
                 wait = min(15 * 2**attempt, 300)  # network hiccup: back off and retry
                 print(f"  {type(e).__name__}; retrying in {wait} s", flush=True)
@@ -251,10 +249,8 @@ def fetch_points(lats, lons, date: str, model: str) -> list[dict]:
 
 
 def land_geometry():
-    path = shpreader.natural_earth(resolution="10m", category="physical", name="land")
-    clip = Point((LON_MIN + LON_MAX) / 2, (LAT_MIN + LAT_MAX) / 2).buffer(3)
-    return unary_union([g.intersection(clip) for g in shpreader.Reader(path).geometries()
-                        if g.intersects(clip)])
+    """Land outline from the committed base map, used to skip forecast points at sea."""
+    return basemap.layers(BASEMAP_BOUNDS)["land"]
 
 
 def model_run(model: str) -> str | None:

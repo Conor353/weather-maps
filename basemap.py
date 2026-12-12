@@ -1,20 +1,27 @@
 """Base-map layers for the SEQ maps: coastline, sea, state border, dams and
 lakes, rivers and main roads.
 
-Sources (downloaded once, then cached in .cache/):
+The finished layers are committed as data/basemap_seq.geojson.gz (0.3 MB), so
+drawing a map needs no downloads. Rebuild it from the sources below with
+    .venv/bin/python basemap.py --rebuild          (reuses downloads in .cache/)
+    .venv/bin/python basemap.py --rebuild --fresh  (downloads OSM data again)
+
+Sources:
   coastline  GSHHG full resolution, via cartopy (shows Bribie Island,
              Pumicestone Passage and the Moreton Bay islands)
   border     Natural Earth 10m state boundary lines (border only, not coast)
   water      OpenStreetMap via Overpass: rivers, reservoirs and lakes
   roads      OpenStreetMap via Overpass: motorway, trunk and primary roads
 
-OpenStreetMap data is (c) OpenStreetMap contributors, ODbL; the maps credit it.
+OpenStreetMap data is (c) OpenStreetMap contributors, ODbL; the maps credit it,
+and the committed data file is shared under the ODbL (see data/README.md).
 """
 
 from __future__ import annotations
 
+import argparse
+import gzip
 import json
-import pickle
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -24,12 +31,18 @@ import cartopy.feature as cfeature
 import cartopy.io.shapereader as shpreader
 import numpy as np
 import requests
-from shapely.geometry import LineString, MultiLineString, Polygon, box
+import shapely
+from shapely.geometry import LineString, Polygon, box, shape
 from shapely.ops import linemerge, polygonize, unary_union
 
-CACHE = Path(__file__).parent / ".cache"
-OVERPASS = "https://overpass-api.de/api/interpreter"
-CACHE_VERSION = 2
+HERE = Path(__file__).parent
+CACHE = HERE / ".cache"                            # raw downloads (not committed)
+DATA = HERE / "data" / "basemap_seq.geojson.gz"    # built layers (committed)
+DATA_VERSION = 1
+# Main Overpass server first, then public mirrors; any of them can be busy or down.
+OVERPASS = ["https://overpass-api.de/api/interpreter",
+            "https://overpass.kumi.systems/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter"]
 
 SEA = "#dfe9f2"
 WATER_EDGE = "#2b7bba"
@@ -54,14 +67,19 @@ def overpass(name: str, bounds) -> list[dict]:
         lon0, lon1, lat0, lat1 = bounds
         q = f"[out:json][timeout:180];{QUERIES[name].format(bb=f'{lat0},{lon0},{lat1},{lon1}')}out geom;"
         wait = 10
-        for _ in range(6):  # the public server asks for exponential backoff when busy
-            r = requests.post(OVERPASS, data={"data": q}, timeout=300,
-                              headers={"User-Agent": "weather-maps-script/0.1"})
-            if r.ok and r.text.lstrip().startswith("{"):
-                break
-            print(f"  Overpass busy ({r.status_code}); retrying in {wait} s", flush=True)
+        for attempt in range(9):  # rotate servers, backing off as the servers ask
+            url = OVERPASS[attempt % len(OVERPASS)]
+            try:
+                r = requests.post(url, data={"data": q}, timeout=300,
+                                  headers={"User-Agent": "weather-maps-script/0.1"})
+                if r.ok and r.text.lstrip().startswith("{"):
+                    break
+                status = r.status_code
+            except requests.RequestException as e:
+                status = type(e).__name__
+            print(f"  {url.split('/')[2]} unavailable ({status}); retrying in {wait} s", flush=True)
             time.sleep(wait)
-            wait *= 2
+            wait = min(wait * 2, 120)
         else:
             raise RuntimeError(f"Overpass unavailable for {name}; try again later")
         CACHE.mkdir(exist_ok=True)
@@ -109,7 +127,7 @@ def _build(bounds) -> dict:
     lon0, lon1, lat0, lat1 = bounds
     frame = box(lon0, lat0, lon1, lat1)
 
-    print("Building base map (one-off; cached in .cache/)...", flush=True)
+    print("Building base map from GSHHG, Natural Earth and OpenStreetMap...", flush=True)
     coast = cfeature.GSHHSFeature(scale="f", levels=[1]).intersecting_geometries(list(bounds))
     land = unary_union([g.intersection(frame) for g in coast]).simplify(SIMPLIFY / 3)
 
@@ -126,23 +144,36 @@ def _build(bounds) -> dict:
     for cls in ("motorway", "trunk", "primary"):
         roads[cls] = _merge_lines((_line(e.get("geometry", [])) for e in elements
                                    if e["tags"].get("highway") == cls), frame)
-    return {"version": CACHE_VERSION, "bounds": list(bounds), "land": land,
-            "sea": frame.difference(land), "border": border, "water": water.simplify(SIMPLIFY),
-            "rivers": rivers, "roads": roads}
+    return {"land": land, "border": border, "water": water.simplify(SIMPLIFY),
+            "rivers": rivers, **{f"roads_{k}": v for k, v in roads.items()}}
+
+
+def save(geoms: dict, bounds) -> None:
+    """Write the layers as gzipped GeoJSON, one feature per layer, ~1 m precision."""
+    fc = {"type": "FeatureCollection",
+          "metadata": {"version": DATA_VERSION, "bounds": list(bounds), "credit": CREDIT,
+                       "license": "ODbL 1.0 (OpenStreetMap-derived layers); see data/README.md"},
+          "features": [{"type": "Feature", "properties": {"layer": k},
+                        "geometry": json.loads(shapely.to_geojson(shapely.set_precision(g, 1e-5)))}
+                       for k, g in geoms.items()]}
+    DATA.parent.mkdir(exist_ok=True)
+    DATA.write_bytes(gzip.compress(json.dumps(fc, separators=(",", ":")).encode(), 9, mtime=0))
 
 
 @lru_cache(maxsize=1)
 def layers(bounds: tuple) -> dict:
-    """All base-map geometries for bounds (lon0, lon1, lat0, lat1), cached on disk."""
-    path = CACHE / "basemap.pkl"
-    if path.exists():
-        data = pickle.loads(path.read_bytes())
-        if data.get("version") == CACHE_VERSION and data.get("bounds") == list(bounds):
-            return data
-    data = _build(bounds)
-    CACHE.mkdir(exist_ok=True)
-    path.write_bytes(pickle.dumps(data))
-    return data
+    """Base-map geometries for bounds (lon0, lon1, lat0, lat1). Loads the committed data
+    file; builds it from the online sources only if it is missing or for other bounds."""
+    data = json.loads(gzip.decompress(DATA.read_bytes())) if DATA.exists() else None
+    if not data or data["metadata"]["version"] != DATA_VERSION \
+            or data["metadata"]["bounds"] != list(bounds):
+        save(_build(bounds), bounds)
+        data = json.loads(gzip.decompress(DATA.read_bytes()))
+    g = {f["properties"]["layer"]: shape(f["geometry"]) for f in data["features"]}
+    lon0, lon1, lat0, lat1 = bounds
+    g["sea"] = box(lon0, lat0, lon1, lat1).difference(g["land"])
+    g["roads"] = {k: g.pop(f"roads_{k}") for k in ("motorway", "trunk", "primary")}
+    return g
 
 
 def draw(ax, bounds: tuple) -> None:
@@ -161,3 +192,20 @@ def draw(ax, bounds: tuple) -> None:
     ax.add_geometries([L["land"]], pc, facecolor="none", edgecolor="#333", linewidth=0.6, zorder=3)
     ax.add_geometries([L["border"]], pc, facecolor="none", edgecolor="#555", linewidth=0.8,
                       linestyle=(0, (4, 2)), zorder=3)
+
+
+if __name__ == "__main__":
+    import comfort_map  # for the map bounds
+
+    ap = argparse.ArgumentParser(description="Rebuild data/basemap_seq.geojson.gz")
+    ap.add_argument("--rebuild", action="store_true", help="rebuild from the online sources")
+    ap.add_argument("--fresh", action="store_true", help="re-download OpenStreetMap data too")
+    args = ap.parse_args()
+    if not args.rebuild:
+        ap.error("nothing to do; pass --rebuild")
+    if args.fresh:
+        for f in CACHE.glob("osm_*.json"):
+            f.unlink()
+    bounds = comfort_map.BASEMAP_BOUNDS
+    save(_build(bounds), bounds)
+    print(f"Wrote {DATA} ({DATA.stat().st_size / 1e6:.2f} MB)")
